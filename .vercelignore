@@ -1,0 +1,12 @@
+.env*
+!.env.example
+node_modules/
+.next/
+work/
+outputs/
+coverage/
+*.tsbuildinfo
+.git/
+PROJECT_STATUS.md
+MISSION_CONTROL_REVIEW.md
+supabase/.temp/

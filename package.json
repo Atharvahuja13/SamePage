@@ -1,0 +1,49 @@
+{
+  "name": "samepage",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A shared plan is only useful when everyone means the same thing.",
+  "scripts": {
+    "dev": "node scripts/run-with-tina.mjs dev",
+    "dev:web": "next dev",
+    "agent:dev": "tsx src/agent/tina.ts dev",
+    "agent:start": "tsx src/agent/tina.ts start",
+    "build": "next build",
+    "start": "node scripts/run-with-tina.mjs start",
+    "start:web": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:workflow": "node scripts/verify-two-user-workflow.mjs",
+    "test:workflow:deterministic": "node scripts/verify-human-approval-workflow.mjs",
+    "test:workflow:chat": "node scripts/verify-session-group-chat.mjs"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "@google/genai": "3.6.1",
+    "@livekit/agents": "1.10.1",
+    "@livekit/agents-plugin-google": "1.10.1",
+    "@livekit/protocol": "1.54.2",
+    "@livekit/rtc-node": "1.2.3",
+    "@next/env": "16.4.6",
+    "@supabase/supabase-js": "2.119.2",
+    "gsap": "^3.15.1",
+    "livekit-client": "2.25.0",
+    "livekit-server-sdk": "2.20.1",
+    "lucide-react": "0.577.0",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "^0.187.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.2.3",
+    "@types/three": "^0.187.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}
