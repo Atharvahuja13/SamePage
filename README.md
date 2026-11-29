@@ -64,3 +64,7 @@ A public preview is available at [samepage-ivory.vercel.app](https://samepage-iv
 
 See [product positioning and competitor research](docs/product-positioning.md), [architecture and trust boundaries](docs/architecture.md), and [AI and data handling](docs/privacy-and-ai.md).
 
+## AI assitance disclosure
+
+I created SamePage’s concept and directed its design and development, using Codex for implementation assistance. Gemini powers plan comparison and Tina’s assistance.
+
