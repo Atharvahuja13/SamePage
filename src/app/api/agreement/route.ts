@@ -1,6 +1,6 @@
-import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { createGeminiClient, geminiFailureMessage, geminiTextModel, GEMINI_LOW_THINKING, logGeminiFailure } from "@/lib/ai/gemini";
 import { agreementJsonSchema, agreementOutputSchema } from "@/lib/ai-schema";
 import { buildAgreementPrompt } from "@/lib/ai-context";
 import { getAdminSupabaseClient } from "@/lib/admin-supabase";
@@ -47,10 +47,13 @@ export async function POST(request: Request) {
   );
   if (unresolved.length) return NextResponse.json({ error: `Record a decision or dismissal for all ${unresolved.length} actionable finding${unresolved.length === 1 ? "" : "s"} before preparing the agreement.` }, { status: 409 });
 
-  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  const model = geminiTextModel();
+  const requestStartedAt = Date.now();
+  let response;
   try {
-    const response = await ai.models.generateContent({
-      model: process.env.GEMINI_TEXT_MODEL || process.env.AI_MODEL || "gemini-3.8-flash",
+    const ai = createGeminiClient(35_000);
+    response = await ai.models.generateContent({
+      model,
       contents: buildAgreementPrompt({
         sessionId: session.id,
         title: session.title,
@@ -64,8 +67,14 @@ export async function POST(request: Request) {
         branchTest: analysis.result,
         resolutions: currentResolutions,
       }),
-      config: { responseMimeType: "application/json", responseJsonSchema: agreementJsonSchema, temperature: 0.1, maxOutputTokens: 4000 },
+      config: { responseMimeType: "application/json", responseJsonSchema: agreementJsonSchema, temperature: 0.1, maxOutputTokens: 4000, ...GEMINI_LOW_THINKING, abortSignal: AbortSignal.timeout(35_000) },
     });
+  } catch (error) {
+    logGeminiFailure("Agreement draft", model, error, Date.now() - requestStartedAt);
+    return NextResponse.json({ error: geminiFailureMessage("Agreement drafting", error) }, { status: 502 });
+  }
+
+  try {
     if (!response.text) throw new Error("The AI returned an empty agreement draft. No agreement was saved.");
     const draft = agreementOutputSchema.parse(JSON.parse(response.text));
     const { data: previous } = await auth.supabase.from("agreement_versions").select("version").eq("session_id", sessionId).order("version", { ascending: false }).limit(1).maybeSingle();
@@ -74,7 +83,7 @@ export async function POST(request: Request) {
       session_id: sessionId,
       version: nextVersion,
       body: draft,
-      model: process.env.GEMINI_TEXT_MODEL || process.env.AI_MODEL || "gemini-3.8-flash",
+      model,
       created_by: auth.user.id,
     }).select("id,version,body,model,created_at").single();
     if (saveError || !saved) throw new Error("The agreement could not be saved. No approval was recorded.");

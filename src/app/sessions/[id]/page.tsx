@@ -13,7 +13,7 @@ import { Brand } from "@/components/brand";
 import { openWorkspaceGuide } from "@/components/workspace-guide";
 import type { AgreementBody, BranchTestResult, NormalizedIntent, ParticipantPlan, SessionPhase, StructuredField } from "@/lib/types";
 
-type DbSession = { id: string; owner_id: string; title: string; project_brief: string; phase: SessionPhase; kickoff_status: string; created_at: string };
+type DbSession = { id: string; owner_id: string; title: string; project_brief: string; phase: SessionPhase; kickoff_status: string; created_at: string; updated_at: string };
 type Member = { user_id: string; display_name: string; role: string; joined_at: string };
 type SessionInvite = { id: string; invited_name: string; status: string; created_at: string };
 type SubmissionStatus = { user_id: string; display_name: string; has_submitted: boolean };
@@ -80,7 +80,7 @@ export default function SessionPage() {
     const { data: auth } = await client.auth.getUser();
     if (!auth.user) { router.replace(`/auth?next=${encodeURIComponent(`/sessions/${sessionId}`)}`); return; }
     setUserId(auth.user.id);
-    const { data: sessionData, error: sessionError } = await client.from("sessions").select("id,owner_id,title,project_brief,phase,kickoff_status,created_at").eq("id", sessionId).maybeSingle();
+    const { data: sessionData, error: sessionError } = await client.from("sessions").select("id,owner_id,title,project_brief,phase,kickoff_status,created_at,updated_at").eq("id", sessionId).maybeSingle();
     if (sessionError || !sessionData) {
       setError(sessionError?.message ?? "This session was not found or you do not have access."); setLoading(false); return;
     }
@@ -371,7 +371,7 @@ export default function SessionPage() {
         {memberCount >= 2 && submittedCount !== memberCount && <div className="helper" style={{margin:"13px 0 0 41px"}}>Waiting on {memberCount - submittedCount} {memberCount - submittedCount === 1 ? "plan" : "plans"}. The test becomes available when every teammate submits.</div>}
       </section>}
 
-      {session.phase === "analyzing" && <div className="card loading-card"><Sparkles size={20} className="spinner" style={{color:"var(--purple)"}}/><h3 style={{color:"var(--ink)",margin:"13px 0 7px"}}>Comparing the team’s plans</h3><p style={{margin:0}}>Your submitted plans are saved. SamePage is structuring intentions and checking evidence.</p><div className="row" style={{justifyContent:"center",marginTop:17,flexWrap:"wrap"}}><button className="btn btn-quiet btn-small" onClick={() => void load(true)}><RefreshCw size={13}/> Refresh status</button>{isHost && <button className="btn btn-danger btn-small" onClick={recoverStalledAnalysis} disabled={busy==="recover"}>{busy==="recover"?<LoaderCircle size={13} className="spinner"/>:<X size={13}/>} Reset if analysis failed</button>}</div></div>}
+      {session.phase === "analyzing" && <div className="card loading-card"><Sparkles size={20} className="spinner" style={{color:"var(--purple)"}}/><h3 style={{color:"var(--ink)",margin:"13px 0 7px"}}>Comparing the team’s plans</h3><p style={{margin:0}}>{Date.now() - Date.parse(session.updated_at) > 90_000 ? "This analysis has stopped responding. Your plans are still saved; the host can clear the stalled run and try again." : "Your submitted plans are saved. SamePage is structuring intentions and checking evidence."}</p><div className="row" style={{justifyContent:"center",marginTop:17,flexWrap:"wrap"}}><button className="btn btn-quiet btn-small" onClick={() => void load(true)}><RefreshCw size={13}/> Refresh status</button>{isHost && <button className="btn btn-danger btn-small" onClick={recoverStalledAnalysis} disabled={busy==="recover"}>{busy==="recover"?<LoaderCircle size={13} className="spinner"/>:<X size={13}/>} Reset if analysis failed</button>}</div></div>}
 
       {session.phase !== "collecting" && session.phase !== "analyzing" && analysis && <>
         <section className="question-card" style={{marginBottom:19}}>

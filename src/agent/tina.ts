@@ -1,13 +1,10 @@
-import { Agent, AgentSession, AgentSessionEventTypes, ServerOptions, cli, defineAgent } from "@livekit/agents";
+import { Agent, AgentSession, AgentSessionEventTypes, ServerOptions, cli, defineAgent, inference } from "@livekit/agents";
+import { AccessToken } from "livekit-server-sdk";
 import { ParticipantKind, RoomEvent } from "@livekit/rtc-node";
-import * as google from "@livekit/agents-plugin-google";
-import { createClient } from "@supabase/supabase-js";
-import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { appendCallTranscriptLine, buildCallRealtimeInstructions, buildCallSummaryPrompt, callSummarySchema, callSummaryJsonSchema, mapCallTasksToParticipants, type CallParticipant, type CallTranscriptLine } from "../lib/calls/summary.js";
-import { canPrepareCallReview } from "../lib/calls/lifecycle.js";
+import { appendCallTranscriptLine, buildCallRealtimeInstructions, type CallParticipant, type CallTranscriptLine } from "../lib/calls/summary.js";
 import { decodeTinaRequest, encodeTinaStatus, tinaReplyInstructions, TINA_REQUEST_TOPIC, TINA_STATUS_TOPIC, voiceTinaIntent, type TinaRequest } from "../lib/calls/tina-control.js";
 
 const require = createRequire(import.meta.url);
@@ -20,6 +17,7 @@ const dispatchMetadataSchema = z.object({
   title: z.string().max(100),
   brief: z.string().max(4000),
   participants: z.array(z.object({ userId: z.string().uuid(), displayName: z.string().min(1).max(48) }).strict()).min(2).max(6),
+  siteUrl: z.string().url().optional(),
 }).strict();
 
 type DispatchMetadata = z.infer<typeof dispatchMetadataSchema>;
@@ -33,68 +31,23 @@ function spokenTranscript(lines: CallTranscriptLine[]) {
   return lines.map((line) => `${line.role === "assistant" ? "Tina" : "Teammate"}: ${line.text}`).join("\n").slice(-24_000);
 }
 
-async function persistReviewDraft(metadata: DispatchMetadata, lines: CallTranscriptLine[]) {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const geminiKey = process.env.GEMINI_API_KEY;
-  if (!url || !serviceKey || !geminiKey) throw new Error("Tina's review draft is not configured on the agent worker.");
+async function submitReviewDraft(metadata: DispatchMetadata, lines: CallTranscriptLine[]) {
+  const apiKey = process.env.LIVEKIT_API_KEY;
+  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  if (!apiKey || !apiSecret) throw new Error("LiveKit signing credentials are unavailable to Tina.");
 
-  const supabase = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
-  const { data: call, error: callReadError } = await supabase.from("call_sessions")
-    .select("id,session_id,status").eq("id", metadata.callId).eq("session_id", metadata.sessionId).maybeSingle();
-  if (callReadError || !call) throw new Error("The completed call could not be found.");
-  if (!canPrepareCallReview(call.status)) {
-    console.warn(`[Tina] Skipping review draft because the call is still ${call.status}; only a host can end a call.`);
-    return;
-  }
-
-  const teammateLines = lines.filter((line) => line.role === "user");
-  const transcript = spokenTranscript(teammateLines);
-  let parsed: z.infer<typeof callSummarySchema> = {
-    summary: "Tina did not capture enough teammate conversation to prepare a reliable task draft.",
-    openQuestions: ["What work did each teammate agree to take on?"],
-    tasks: [],
-  };
-  if (transcript.trim()) {
-    const ai = new GoogleGenAI({ apiKey: geminiKey });
-    const model = process.env.GEMINI_TEXT_MODEL || "gemini-3.8-flash";
-    console.info(`[Tina] Preparing the post-call review from ${teammateLines.length} teammate utterances.`);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model,
-          contents: buildCallSummaryPrompt(metadata, transcript),
-          config: { responseMimeType: "application/json", responseJsonSchema: callSummaryJsonSchema, temperature: 0.1, maxOutputTokens: 4096 },
-        }),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error("Tina's summary took too long; saving a clearly marked review-needed note instead.")), 20_000);
-        }),
-      ]);
-      if (!response.text) throw new Error("Tina did not return a review draft.");
-      parsed = callSummarySchema.parse(JSON.parse(response.text));
-    } catch (error) {
-      console.warn("[Tina] Could not prepare a reliable AI summary; saving an explicitly unconfirmed review note.", error instanceof Error ? error.message : "unknown error");
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  const safeTasks = mapCallTasksToParticipants(parsed, metadata.participants).map((task, index) => ({
-    ...task,
-    evidence: parsed.tasks[index].evidence && transcript.includes(parsed.tasks[index].evidence) ? parsed.tasks[index].evidence : "",
-    certainty: parsed.tasks[index].evidence && transcript.includes(parsed.tasks[index].evidence) ? task.certainty : "unclear",
-  }));
-  const { error: saveError } = await supabase.rpc("save_call_task_draft", {
-    p_call_id: metadata.callId,
-    p_session_id: metadata.sessionId,
-    p_summary: parsed.summary,
-    p_open_questions: parsed.openQuestions,
-    p_model: process.env.GEMINI_TEXT_MODEL || "gemini-3.8-flash",
-    p_tasks: safeTasks,
+  const siteUrl = metadata.siteUrl || process.env.SAMEPAGE_SITE_URL || "https://samepage-ivory.vercel.app";
+  const token = new AccessToken(apiKey, apiSecret, { identity: "samepage-tina", ttl: "2m" });
+  token.addGrant({ roomJoin: true, room: `samepage-${metadata.callId}` });
+  const authorization = await token.toJwt();
+  const response = await fetch(new URL(`/api/calls/${metadata.callId}/review`, siteUrl), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${authorization}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId: metadata.sessionId, lines: lines.filter((line) => line.role === "user") }),
+    signal: AbortSignal.timeout(35_000),
   });
-  if (saveError) throw new Error("Tina's draft could not be saved.");
-  console.info("[Tina] Post-call review draft saved.");
+  if (!response.ok) throw new Error(`SamePage could not save Tina's review draft (HTTP ${response.status}).`);
+  console.info("[Tina] Post-call review draft saved by SamePage.");
 }
 
 const tina = defineAgent({
@@ -109,14 +62,17 @@ const tina = defineAgent({
     ctx.room.on(RoomEvent.Disconnected, onRoomDisconnected);
     await ctx.agent?.updateName("Executive Assistant Tina");
 
-    const instructions = buildCallRealtimeInstructions(metadata, process.env.GEMINI_LIVE_VOICE || "Leda");
-    const model = new google.realtime.RealtimeModel({
-      model: process.env.GEMINI_LIVE_MODEL || "gemini-3.1-flash-live-preview",
+    const instructions = buildCallRealtimeInstructions({
+      callId: metadata.callId,
+      sessionId: metadata.sessionId,
+      title: metadata.title,
+      brief: metadata.brief,
+      participants: metadata.participants,
+    }, process.env.GEMINI_LIVE_VOICE || "Leda");
+    const model = new inference.RealtimeModel({
+      model: process.env.GEMINI_LIVE_MODEL || "google/gemini-3.8-live",
       voice: process.env.GEMINI_LIVE_VOICE || "Leda",
-      apiKey: process.env.GEMINI_API_KEY,
-      instructions,
-      inputAudioTranscription: {},
-      outputAudioTranscription: {},
+      inputAudioTranscription: { model: "whisper-1" },
     });
     const session = new AgentSession({ llm: model });
     const lines: CallTranscriptLine[] = [];
@@ -244,12 +200,13 @@ const tina = defineAgent({
       }
     });
 
-    const firstHuman = [...ctx.room.remoteParticipants.values()].find((person) => person.kind === ParticipantKind.STANDARD);
     try {
       await session.start({
         agent: new Agent({ instructions }),
         room: ctx.room,
-        inputOptions: { audioEnabled: true, videoEnabled: false, participantKinds: [ParticipantKind.STANDARD], participantIdentity: firstHuman?.identity },
+        // Keep every teammate's microphone in Tina's input stream. Selecting
+        // the first participant made voice requests from other teammates invisible.
+        inputOptions: { audioEnabled: true, videoEnabled: false, participantKinds: [ParticipantKind.STANDARD] },
         outputOptions: { audioEnabled: true, transcriptionEnabled: false },
         record: false,
       });
@@ -291,7 +248,6 @@ const tina = defineAgent({
       await roomDisconnected;
     } finally {
       ctx.room.off(RoomEvent.Disconnected, onRoomDisconnected);
-      ephemeralConversations.delete(metadata.callId);
       console.info("[Tina] Room disconnected; ending the assistant job.");
     }
   },
@@ -302,7 +258,7 @@ const tina = defineAgent({
       const metadata = metadataFromContext(ctx);
       callId = metadata.callId;
       const lines = ephemeralConversations.get(metadata.callId) ?? [];
-      await persistReviewDraft(metadata, lines);
+      await submitReviewDraft(metadata, lines);
     } catch (error) {
       console.error("Tina could not save the call review draft:", error instanceof Error ? error.message : "unknown error");
     } finally {

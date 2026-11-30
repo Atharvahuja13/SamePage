@@ -1,12 +1,12 @@
-import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { createGeminiClient, geminiFailureMessage, geminiTextModel, GEMINI_LOW_THINKING, logGeminiFailure } from "@/lib/ai/gemini";
 import { getAdminSupabaseClient } from "@/lib/admin-supabase";
 import { authenticateRequest, isAuthenticatedRequest } from "@/lib/server-auth";
 import { buildTinaProgressPrompt, normalizeTinaProgress, tinaProgressJsonSchema, tinaProgressSchema } from "@/lib/projects/progress";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 45;
 
 const inputSchema = z.object({ message: z.string().trim().min(1).max(1600) }).strict();
 
@@ -60,17 +60,20 @@ export async function POST(request: Request, context: { params: Promise<{ projec
   }
 
   let result: z.infer<typeof tinaProgressSchema>;
+  const model = geminiTextModel();
+  const startedAt = Date.now();
   try {
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const ai = createGeminiClient(35_000);
     const response = await ai.models.generateContent({
-      model: process.env.GEMINI_TEXT_MODEL || process.env.AI_MODEL || "gemini-3.8-flash",
+      model,
       contents: prompt,
-      config: { responseMimeType: "application/json", responseJsonSchema: tinaProgressJsonSchema, temperature: 0.1, maxOutputTokens: 900 },
+      config: { responseMimeType: "application/json", responseJsonSchema: tinaProgressJsonSchema, temperature: 0.1, maxOutputTokens: 900, ...GEMINI_LOW_THINKING, abortSignal: AbortSignal.timeout(35_000) },
     });
     if (!response.text) throw new Error("Empty Tina response");
     result = normalizeTinaProgress(JSON.parse(response.text));
-  } catch {
-    return NextResponse.json({ error: "Tina couldn’t prepare a reliable response. Your message was not saved; try again." }, { status: 502 });
+  } catch (error) {
+    logGeminiFailure("Tina project assistant", model, error, Date.now() - startedAt);
+    return NextResponse.json({ error: geminiFailureMessage("Tina’s project reply", error) }, { status: 502 });
   }
 
   const tinaReply = result.reply.trim();

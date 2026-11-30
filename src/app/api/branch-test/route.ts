@@ -1,6 +1,6 @@
-import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { createGeminiClient, geminiFailureMessage, geminiTextModel, GEMINI_LOW_THINKING, logGeminiFailure } from "@/lib/ai/gemini";
 import { analysisJsonSchema, analysisOutputSchema } from "@/lib/ai-schema";
 import { getAdminSupabaseClient } from "@/lib/admin-supabase";
 import { buildBranchTestResult } from "@/lib/branch-test";
@@ -12,7 +12,7 @@ export const runtime = "nodejs";
 export const maxDuration = 45;
 
 const inputSchema = z.object({ sessionId: z.string().uuid() }).strict();
-const modelName = process.env.GEMINI_TEXT_MODEL || process.env.AI_MODEL || "gemini-3.8-flash";
+const modelName = geminiTextModel();
 const promptVersion = "branch-test-mlp-2026-11-24.1";
 
 export async function POST(request: Request) {
@@ -66,17 +66,26 @@ export async function POST(request: Request) {
       };
     });
 
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    const response = await ai.models.generateContent({
-      model: modelName,
-      contents: buildBranchTestPrompt({ sessionId: session.id, title: session.title, brief: session.project_brief, plans }),
-      config: {
-        responseMimeType: "application/json",
-        responseJsonSchema: analysisJsonSchema,
-        temperature: 0.1,
-        maxOutputTokens: 8192,
-      },
-    });
+    const ai = createGeminiClient(35_000);
+    const requestStartedAt = Date.now();
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: modelName,
+        contents: buildBranchTestPrompt({ sessionId: session.id, title: session.title, brief: session.project_brief, plans }),
+        config: {
+          responseMimeType: "application/json",
+          responseJsonSchema: analysisJsonSchema,
+          temperature: 0.1,
+          maxOutputTokens: 4096,
+          ...GEMINI_LOW_THINKING,
+          abortSignal: AbortSignal.timeout(35_000),
+        },
+      });
+    } catch (error) {
+      logGeminiFailure("Branch Test", modelName, error, Date.now() - requestStartedAt);
+      throw new Error(geminiFailureMessage("Branch Test", error));
+    }
     if (!response.text) throw new Error("Gemini returned an empty response. Submitted plans are preserved; please retry.");
     const parsed = analysisOutputSchema.parse(JSON.parse(response.text));
     const ids = new Set(plans.map((plan) => plan.userId));
@@ -96,7 +105,10 @@ export async function POST(request: Request) {
     completed = true;
     return NextResponse.json({ result });
   } catch (error) {
-    if (!completed) await auth.supabase.rpc("abort_branch_test", { p_session_id: body.sessionId });
+    if (!completed) {
+      const { error: resetError } = await auth.supabase.rpc("abort_branch_test", { p_session_id: body.sessionId });
+      if (resetError) console.error("[Branch Test] Could not clear the analysis lock after failure:", resetError.message);
+    }
     const message = error instanceof Error ? error.message : "Branch Test could not be completed. Your plans are preserved; please try again.";
     return NextResponse.json({ error: message }, { status: 502 });
   }

@@ -1,6 +1,6 @@
-import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { createGeminiClient, geminiFailureMessage, geminiTextModel, GEMINI_LOW_THINKING, logGeminiFailure } from "@/lib/ai/gemini";
 import { getAdminSupabaseClient } from "@/lib/admin-supabase";
 import { authenticateRequest, isAuthenticatedRequest } from "@/lib/server-auth";
 import { buildSessionChatPrompt } from "@/lib/session-chat/tina";
@@ -123,20 +123,21 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
   }
 
   let reply: string;
+  const model = geminiTextModel();
+  let startedAt = Date.now();
   try {
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: { retryOptions: { attempts: 1 } },
-    });
+    startedAt = Date.now();
+    const ai = createGeminiClient(22_000);
     const response = await ai.models.generateContent({
-      model: process.env.GEMINI_TEXT_MODEL || process.env.AI_MODEL || "gemini-3.8-flash",
+      model,
       contents: prompt,
-      config: { temperature: 0.35, maxOutputTokens: 500, abortSignal: AbortSignal.timeout(22_000) },
+      config: { temperature: 0.35, maxOutputTokens: 500, ...GEMINI_LOW_THINKING, abortSignal: AbortSignal.timeout(22_000) },
     });
     reply = response.text?.trim() ?? "";
     if (!reply || reply.length > 2000) throw new Error("The assistant reply was empty or too long.");
-  } catch {
-    return NextResponse.json({ error: "Tina couldn’t reply right now. Your message is saved; try again shortly.", questionSaved: true, messageId: question.id }, { status: 502 });
+  } catch (error) {
+    logGeminiFailure("Tina session chat", model, error, Date.now() - startedAt);
+    return NextResponse.json({ error: geminiFailureMessage("Tina’s reply", error), questionSaved: true, messageId: question.id }, { status: 502 });
   }
 
   const { data: savedReply, error: saveError } = await admin.from("session_messages").insert({

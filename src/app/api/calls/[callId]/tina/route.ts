@@ -46,6 +46,7 @@ export async function POST(request: Request, context: { params: Promise<{ callId
       title: session.title,
       brief: session.project_brief ?? "",
       participants: members.map((member) => ({ userId: member.user_id, displayName: member.display_name })),
+      siteUrl: `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "samepage-ivory.vercel.app"}`,
     });
     await livekit.dispatch.createDispatch(result.call.room_name, "samepage-tina", { metadata });
     return NextResponse.json({ status: "starting" }, { status: 202 });

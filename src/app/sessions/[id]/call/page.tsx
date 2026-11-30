@@ -243,6 +243,12 @@ export default function TeamCallPage() {
     let disposed = false;
     let pollId: number | undefined;
     let tinaTimer: number | undefined;
+    let draftWaitTimeoutId: number | undefined;
+    const waitForDraft = () => {
+      setNotesWaiting(true);
+      if (draftWaitTimeoutId) window.clearTimeout(draftWaitTimeoutId);
+      draftWaitTimeoutId = window.setTimeout(() => setNotesWaiting(false), 45_000);
+    };
     let tinaRetryTimer: number | undefined;
     let speechDetector: ReturnType<typeof createTinaSpeechDetector> | null = null;
     const stopSpeechDetection = () => {
@@ -292,9 +298,10 @@ export default function TeamCallPage() {
       }
       setCall(callResult.data as CallRow); setTitle(sessionResult.data.title); setMembers((memberResult.data ?? []) as Member[]);
       if (callResult.data.status !== "active") {
-        setState("ended"); setNotesWaiting(true);
+        setState("ended"); waitForDraft();
         const found = await fetchReview(callId);
-        if (!found) pollId = window.setInterval(async () => { if (await fetchReview(callId)) { window.clearInterval(pollId); pollId = undefined; } }, 3500);
+        if (!found) pollId = window.setInterval(async () => { if (await fetchReview(callId)) { window.clearInterval(pollId); pollId = undefined; if (draftWaitTimeoutId) window.clearTimeout(draftWaitTimeoutId); } }, 3500);
+        else if (draftWaitTimeoutId) window.clearTimeout(draftWaitTimeoutId);
         return;
       }
       if (!consentAccepted) { setState("consent"); return; }
@@ -395,9 +402,9 @@ export default function TeamCallPage() {
         const { data: latest } = await client.from("call_sessions").select("status").eq("id", callId).maybeSingle();
         if (latest?.status && latest.status !== "active") {
           setCall((previous) => previous ? { ...previous, status: latest.status as CallRow["status"] } : previous);
-          setState("ended"); setNotesWaiting(true); const found = await fetchReview(callId);
+          setState("ended"); waitForDraft(); const found = await fetchReview(callId);
           await roomRef.current?.disconnect();
-          if (found) { window.clearInterval(pollId); pollId = undefined; }
+          if (found) { window.clearInterval(pollId); pollId = undefined; if (draftWaitTimeoutId) window.clearTimeout(draftWaitTimeoutId); }
         } else if (latest?.status === "active") {
           await fetchReview(callId);
         }
@@ -407,6 +414,7 @@ export default function TeamCallPage() {
     return () => {
       disposed = true;
       if (pollId) window.clearInterval(pollId);
+      if (draftWaitTimeoutId) window.clearTimeout(draftWaitTimeoutId);
       if (tinaTimer) window.clearTimeout(tinaTimer);
       if (tinaRetryTimer) window.clearTimeout(tinaRetryTimer);
       stopSpeechDetection();
@@ -584,7 +592,7 @@ export default function TeamCallPage() {
       {error && <div className="inline-error" role="alert">{error}</div>}
       {notice && <div className="inline-success" role="status">{notice}</div>}
       {notesWaiting && !draft && <div className="call-draft-loading"><span className="call-loading-orb"><LoaderCircle className="spinner" size={20}/></span><div><strong>Tina is preparing the review draft</strong><p>She’s organizing the conversation into tasks the team can check. This usually takes a few seconds.</p></div></div>}
-      {!notesWaiting && !draft && <div className="call-draft-loading"><span className="call-error-orb"><CircleHelp size={20}/></span><div><strong>No task draft was saved</strong><p>Tina may not have connected or heard enough to make a reliable draft. Your call wasn’t recorded, so you can start another call from the session.</p><Link href={`/sessions/${sessionId}`} className="btn btn-quiet btn-small" style={{marginTop:8}}>Return to session</Link></div></div>}
+      {!notesWaiting && !draft && <div className="call-draft-loading"><span className="call-error-orb"><CircleHelp size={20}/></span><div><strong>No task draft was saved</strong><p>The review draft did not arrive. SamePage did not save a call recording; you can start another call from the session.</p><Link href={`/sessions/${sessionId}`} className="btn btn-quiet btn-small" style={{marginTop:8}}>Return to session</Link></div></div>}
       {draft && <>
         <section className="call-summary-card"><div className="call-summary-label"><Sparkles size={14}/> TINA’S READBACK</div><p>{draft.summary}</p></section>
         {draft.open_questions.length > 0 && <section className="call-questions-card"><div className="call-side-title"><h2>Still worth clarifying</h2><span>{draft.open_questions.length}</span></div><ul>{draft.open_questions.map((question, index) => <li key={index}><CircleHelp size={14}/>{question}</li>)}</ul></section>}

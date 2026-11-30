@@ -54,6 +54,7 @@ export async function POST(request: Request) {
   const metadata = JSON.stringify({
     callId, sessionId: session.id, title: session.title, brief: session.project_brief,
     participants: members.map((member) => ({ userId: member.user_id, displayName: member.display_name })),
+    siteUrl: `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "samepage-ivory.vercel.app"}`,
   });
   try {
     await livekit.service.createRoom({

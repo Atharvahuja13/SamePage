@@ -11,3 +11,4 @@ outputs/
 work/
 supabase/.temp/
 MISSION_CONTROL_REVIEW.md
+.vercel
