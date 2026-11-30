@@ -3,7 +3,7 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 export const GEMINI_LOW_THINKING = { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
 
 export function geminiTextModel() {
-  return process.env.GEMINI_TEXT_MODEL || process.env.AI_MODEL || "gemini-3.8-flash";
+  return process.env.GEMINI_TEXT_MODEL || process.env.AI_MODEL || "gemini-3.5-flash-lite";
 }
 
 export function createGeminiClient(timeoutMs: number) {
