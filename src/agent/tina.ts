@@ -249,6 +249,14 @@ const tina = defineAgent({
     } finally {
       ctx.room.off(RoomEvent.Disconnected, onRoomDisconnected);
       console.info("[Tina] Room disconnected; ending the assistant job.");
+      // Submit the review while the job still owns the ephemeral transcript.
+      // LiveKit can close the realtime transport before its onSessionEnd hook
+      // runs, which skips that hook and leaves the review page polling forever.
+      try {
+        await submitReviewDraft(metadata, finalizedTeammateLines);
+      } catch (error) {
+        console.error("Tina could not save the call review draft:", error instanceof Error ? error.message : "unknown error");
+      }
     }
   },
   onSessionEnd: async (ctx) => {
